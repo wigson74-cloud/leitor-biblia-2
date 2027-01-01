@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Leitor de Bíblia</title>
+<meta name="claude:search" content="Leitor de Bíblia para módulos .SQLite3 do MyBible, com até quatro janelas lado a lado, comentários, pesquisa por livro e cópia formatada de versículos.">
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,700;1,8..60,400&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;box-sizing:border-box;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px);--f:#fff;--t:#151515;--s:#999;--l:#e6e4e1;--m:#fbe8d4}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--f:#161514;--t:#eae7e3;--s:#8d8883;--l:#33302d;--m:#46321f}}
+:root[data-theme="dark"]{--f:#161514;--t:#eae7e3;--s:#8d8883;--l:#33302d;--m:#46321f}
+*{box-sizing:inherit}
+html,body{height:100%}
+body{margin:0;background:var(--f);color:var(--t);font-family:'Source Serif 4',Georgia,serif;display:flex;flex-direction:column}
+header,.topo{display:flex;flex-wrap:wrap;gap:6px;padding:8px;border-bottom:1px solid var(--l)}
+button,select,input,label{font:14px system-ui,sans-serif;color:var(--t);background:var(--f);border:1px solid var(--l);border-radius:18px;padding:6px 12px;min-width:0;cursor:pointer}
+#area{flex:1;display:flex;min-height:0;overflow-x:auto}
+.janela{flex:1;min-width:280px;display:flex;flex-direction:column;border-right:1px solid var(--l)}
+.janela.ativa .topo{border-bottom:2px solid var(--t)}
+.topo input{flex:1;width:80px}
+.texto{flex:1;overflow:auto;padding:16px 22px;font-size:19px;line-height:1.7}
+h2{text-align:center;font:italic 400 1.1em/1.4 'Source Serif 4',Georgia,serif;margin:8px 0 24px}
+h2 b{display:block;font:700 2.8em/1.1 'Source Serif 4',Georgia,serif}
+sup{color:var(--s);font-size:.62em;margin-right:4px}
+p{margin:.3em 0}
+.v{cursor:pointer}.sel{background:var(--m)}
+.res{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--l);border-radius:0;font:1em/1.5 'Source Serif 4',Georgia,serif;padding:8px 0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+ <label>Adicionar módulos<input id="arq" type="file" multiple accept=".SQLite3,.sqlite3" hidden></label>
+ <button id="nova">+ Janela</button>
+ <button id="vercom">Comentários</button>
+ <button id="copiar">Copiar</button>
+ <span id="aviso" role="status"></span>
+</header>
+<div id="area"><section class="janela" id="com" hidden><div class="topo"><select id="selcom" aria-label="Comentário"></select></div><div class="texto" id="txtcom"></div></section></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-asm.js"></script>
+<script>
+const $=i=>document.getElementById(i);
+const NUM=[10,20,30,40,50,60,70,80,90,100,110,120,130,140,150,160,190,220,230,240,250,260,290,300,310,330,340,350,360,370,380,390,400,410,420,430,440,450,460,470,480,490,500,510,520,530,540,550,560,570,580,590,600,610,620,630,640,650,660,670,680,690,700,710,720,730];
+const NOMES='Gênesis,Êxodo,Levítico,Números,Deuteronômio,Josué,Juízes,Rute,1 Samuel,2 Samuel,1 Reis,2 Reis,1 Crônicas,2 Crônicas,Esdras,Neemias,Ester,Jó,Salmos,Provérbios,Eclesiastes,Cantares,Isaías,Jeremias,Lamentações,Ezequiel,Daniel,Oseias,Joel,Amós,Obadias,Jonas,Miqueias,Naum,Habacuque,Sofonias,Ageu,Zacarias,Malaquias,Mateus,Marcos,Lucas,João,Atos,Romanos,1 Coríntios,2 Coríntios,Gálatas,Efésios,Filipenses,Colossenses,1 Tessalonicenses,2 Tessalonicenses,1 Timóteo,2 Timóteo,Tito,Filemom,Hebreus,Tiago,1 Pedro,2 Pedro,1 João,2 João,3 João,Judas,Apocalipse'.split(',');
+const nome=b=>NOMES[NUM.indexOf(b)]||'Livro '+b;
+const biblias={},coment={},janelas=[];
+let SQL,ativa;
+
+const q=(db,s,p)=>{const r=db.exec(s,p);return r.length?r[0].values:[]};
+const limpa=t=>String(t).replace(/<(f|S|m|h|n)>[\s\S]*?<\/\1>/g,'').replace(/<(pb|br)\s*\/?>/g,' ').replace(/<[^>]*>/g,'').trim();
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const simples=t=>t.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+
+function banco(modo,fn){
+ return new Promise((ok,no)=>{
+  const a=indexedDB.open('leitor-v2',1);
+  a.onupgradeneeded=()=>a.result.createObjectStore('m');
+  a.onerror=()=>no(a.error);
+  a.onsuccess=()=>{const r=fn(a.result.transaction('m',modo).objectStore('m'));r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)};
+ });
+}
+
+async function carregar(arquivo,bytes){
+ SQL=SQL||await initSqlJs();
+ const db=new SQL.Database(bytes);
+ const tabelas=q(db,"select name from sqlite_master where type='table'").flat();
+ const sigla=arquivo.replace(/(\.commentaries)?\.sqlite3$/i,'');
+ if(tabelas.includes('verses'))biblias[sigla]=db;
+ else if(tabelas.includes('commentaries'))coment[sigla]=db;
+ else throw Error('tipo');
+}
+
+function nova(){
+ if(janelas.length>=4)return avisar('Máximo de 4 janelas de Bíblia.');
+ if(!Object.keys(biblias).length)return avisar('Adicione um módulo de Bíblia.');
+ const el=document.createElement('section');el.className='janela';
+ el.innerHTML='<div class="topo"><select aria-label="Versão"></select><select aria-label="Livro"></select><select aria-label="Capítulo"></select><input type="search" placeholder="Pesquisar" aria-label="Pesquisar"><select aria-label="Onde pesquisar"><option value="">Toda a Bíblia</option><option value="1">Neste livro</option></select><button aria-label="Fechar janela">×</button></div><div class="texto"></div>';
+ const [ver,liv,cap,onde]=el.querySelectorAll('select');
+ const j={el,ver,liv,cap,onde,txt:el.lastChild,sel:new Set()};
+ const base=ativa||{};
+ ver.replaceChildren(...Object.keys(biblias).map(s=>new Option(s)));
+ liv.replaceChildren(...NUM.map(n=>new Option(nome(n),n)));
+ janelas.push(j);$('area').insertBefore(el,$('com'));
+ el.onpointerdown=()=>ativar(j);
+ ver.onchange=()=>mostrar(j,+liv.value,+cap.value);
+ liv.onchange=()=>mostrar(j,+liv.value,1);
+ cap.onchange=()=>mostrar(j,+liv.value,+cap.value);
+ el.querySelector('input').onkeydown=e=>{if(e.key==='Enter')buscar(j,e.target.value)};
+ el.querySelector('button').onclick=()=>{el.remove();janelas.splice(janelas.indexOf(j),1);if(ativa===j){ativa=janelas[0];ativa&&ativar(ativa)}};
+ j.txt.onclick=e=>{
+  const r=e.target.closest('.res');
+  if(r)return mostrar(j,...r.dataset.r.split(':').map(Number));
+  const p=e.target.closest('.v');if(!p)return;
+  const n=+p.dataset.n;j.sel.has(n)?j.sel.delete(n):j.sel.add(n);
+  p.classList.toggle('sel');comentar();
+ };
+ ativar(j);
+ mostrar(j,base.liv?+base.liv.value:10,base.cap?+base.cap.value:1);
+}
+
+function ativar(j){
+ const mudou=ativa!==j;ativa=j;
+ janelas.forEach(x=>x.el.classList.toggle('ativa',x===j));
+ if(mudou)comentar();
+}
+
+function mostrar(j,b,c,v){
+ const db=biblias[j.ver.value];
+ const caps=q(db,'select distinct chapter from verses where book_number=? order by 1',[b]).flat();
+ j.liv.value=b;j.sel.clear();
+ if(!caps.length){j.cap.replaceChildren();j.txt.textContent='Este livro não está neste módulo.';return}
+ if(!caps.includes(c))c=caps[0];
+ j.cap.replaceChildren(...caps.map(n=>new Option(n)));j.cap.value=c;
+ if(v)j.sel.add(v);
+ j.txt.innerHTML=`<h2>${nome(b)}<b>${c}</b></h2>`+q(db,'select verse,text from verses where book_number=? and chapter=? order by 1',[b,c])
+  .map(([n,t])=>`<p class="v${n===v?' sel':''}" data-n="${n}"><sup>${n}</sup>${esc(limpa(t))}</p>`).join('');
+ j.txt.scrollTop=0;
+ if(v)j.txt.querySelector('.sel')?.scrollIntoView({block:'center'});
+ if(j===ativa)comentar();
+}
+
+function buscar(j,termo){
+ const t=simples(termo.trim());if(t.length<2)return;
+ const p=j.onde.value?[+j.liv.value]:undefined;
+ const r=q(biblias[j.ver.value],'select book_number,chapter,verse,text from verses'+(p?' where book_number=?':'')+' order by 1,2,3',p)
+  .filter(x=>simples(limpa(x[3])).includes(t));
+ j.sel.clear();
+ j.txt.innerHTML=`<p>${r.length} resultado(s)${r.length>200?', exibindo 200':''}</p>`+r.slice(0,200)
+  .map(([b,c,v,x])=>`<button class="res" data-r="${b}:${c}:${v}"><sup>${nome(b)} ${c}:${v}</sup>${esc(limpa(x))}</button>`).join('');
+ j.txt.scrollTop=0;
+}
+
+function comentar(){
+ if($('com').hidden||!ativa)return;
+ const db=coment[$('selcom').value],alvo=$('txtcom');
+ if(!db){alvo.textContent='Adicione um módulo de comentários (.commentaries.SQLite3).';return}
+ const b=+ativa.liv.value,c=+ativa.cap.value,sel=[...ativa.sel];
+ try{
+  const s=db.prepare('select * from commentaries where book_number=? order by chapter_number_from,verse_number_from');
+  s.bind([b]);const linhas=[];
+  while(s.step()){
+   const x=s.getAsObject();
+   const ci=x.chapter_number_from||0,cf=Math.max(ci,x.chapter_number_to||0);
+   const vi=x.verse_number_from||0,vf=Math.max(vi,x.verse_number_to||0);
+   if(ci&&(c<ci||c>cf))continue;
+   if(sel.length&&vi&&ci===cf&&!sel.some(v=>v>=vi&&v<=vf))continue;
+   linhas.push(`<p><sup>${ci?ci+':'+vi+(vf>vi?'-'+vf:''):''}</sup>${esc(limpa(String(x.text).replace(/<\/p>|<br\s*\/?>/g,'\n'))).replace(/\n+/g,'<br>')}</p>`);
+  }
+  s.free();
+  alvo.innerHTML=`<h2>${nome(b)}<b>${c}</b></h2>`+(linhas.join('')||'<p>Sem comentário para este trecho.</p>');
+ }catch(e){alvo.textContent='Não consegui ler este módulo de comentários.'}
+}
+
+const SUP=n=>String(n).replace(/\d/g,d=>'⁰¹²³⁴⁵⁶⁷⁸⁹'[d]);
+function copiar(){
+ const j=ativa;
+ if(!j||!j.sel.size)return avisar('Clique nos versículos que deseja copiar.');
+ const ns=[...j.sel].sort((a,b)=>a-b),faixas=[];
+ ns.forEach(n=>{const u=faixas[faixas.length-1];u&&n===u[1]+1?u[1]=n:faixas.push([n,n])});
+ const b=+j.liv.value,c=+j.cap.value;
+ const ref=`(${j.ver.value}) ${nome(b)} ${c}:${faixas.map(([x,y])=>x===y?x:x+'-'+y).join(',')}:`;
+ const vs=ns.map(n=>SUP(n)+limpa(q(biblias[j.ver.value],'select text from verses where book_number=? and chapter=? and verse=?',[b,c,n])[0][0]));
+ vs[0]='"'+vs[0];vs[vs.length-1]+='"';
+ const grava=e=>{e.preventDefault();
+  e.clipboardData.setData('text/plain',ref+'\n\n'+vs.join('\n\n'));
+  e.clipboardData.setData('text/html',`<p><b>${esc(ref)}</b></p>`+vs.map(v=>`<p><i>${esc(v)}</i></p>`).join(''))};
+ document.addEventListener('copy',grava);
+ const ok=document.execCommand('copy');
+ document.removeEventListener('copy',grava);
+ avisar(ok?'Copiado.':'O navegador bloqueou a cópia.');
+}
+
+function avisar(m){$('aviso').textContent=m;setTimeout(()=>$('aviso').textContent='',3000)}
+function listas(){
+ $('selcom').replaceChildren(...Object.keys(coment).map(s=>new Option(s)));
+ janelas.forEach(j=>{const v=j.ver.value;j.ver.replaceChildren(...Object.keys(biblias).map(s=>new Option(s)));j.ver.value=v});
+ if(!janelas.length&&Object.keys(biblias).length)nova();
+ comentar();
+}
+$('arq').onchange=async e=>{
+ for(const f of e.target.files){
+  try{
+   const bytes=new Uint8Array(await f.arrayBuffer());
+   await carregar(f.name,bytes);
+   banco('readwrite',s=>s.put(bytes,f.name)).catch(()=>{});
+  }catch(x){avisar('Não foi possível abrir '+f.name)}
+ }
+ e.target.value='';listas();
+};
+$('nova').onclick=nova;
+$('vercom').onclick=()=>{$('com').hidden=!$('com').hidden;comentar()};
+$('selcom').onchange=comentar;
+$('copiar').onclick=copiar;
+(async()=>{
+ try{
+  for(const k of await banco('readonly',s=>s.getAllKeys()))await carregar(k,await banco('readonly',s=>s.get(k)));
+ }catch(e){}
+ listas();
+})();
+</script>
+</body>
+</html>
